@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+vidu-s3-workspace/
+outputs/
+quant_cache/
+*.safetensors
+*.pth
+*.bin
+.DS_Store
+*.egg-info/
+dist/
+build/
