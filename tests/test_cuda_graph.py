@@ -24,7 +24,9 @@ except ImportError:
     pass
 
 from vidu_s3_nvfp4.models import DEFAULT_WORKSPACE
-from vidu_s3_nvfp4.quant_backends import Nvfp4Linear, convert_backbone_quant, enable_avatar_cuda_graph
+from vidu_s3_nvfp4.quant_backends import (
+    Nvfp4Linear, convert_backbone_quant, enable_avatar_cuda_graph, load_or_convert_backbone,
+)
 
 
 ROOT = Path(os.environ.get("VIDU_ROOT", DEFAULT_WORKSPACE / "Vidu-S3"))
@@ -45,6 +47,12 @@ def phases(start, length, dim):
 @contextmanager
 def _scoped_stub_modules(overrides):
     """Replace only stubbed modules and newly imported engine.* modules without evicting torch/triton C extensions."""
+    # CPU and real-CUDA fixtures can be run in either order. Dense modules
+    # bind their RoPE and attention functions when first imported.
+    cached = {k: sys.modules[k] for k in tuple(sys.modules)
+              if k == "engine.transformer" or k.startswith("engine.transformer.")}
+    for k in cached:
+        del sys.modules[k]
     saved = {k: sys.modules.get(k) for k in overrides}
     before_engine = {k for k in sys.modules if k == "engine" or k.startswith("engine.")}
     sys.modules.update(overrides)
@@ -59,6 +67,7 @@ def _scoped_stub_modules(overrides):
                 sys.modules.pop(k, None)
             else:
                 sys.modules[k] = prev
+        sys.modules.update(cached)
 
 
 @contextmanager
@@ -101,14 +110,14 @@ def upstream(cpu):
         yield importlib.import_module("engine.transformer.models.dense_backbone")
 
 
-def tiny_backbones(dense, directory, steps):
+def tiny_backbones(dense, directory, steps, *, backend="int8", depth=2):
     from safetensors.torch import save_file
 
-    config = dict(hidden_size=128, num_attention_heads=2, num_layers=2, ffn_hidden_size=128, video_channels=16,
+    config = dict(hidden_size=128, num_attention_heads=2, num_layers=depth, ffn_hidden_size=128, video_channels=16,
                   dac_channels=4, speech_channels=8, text_dim=32, caption_length=16, reference_embeddings=4,
                   rope_interpolate_factor=1.)
     (directory / "config.json").write_text(json.dumps(config))
-    options = dict(path=directory, device="cpu", task="avatar", timesteps=steps, i0_renoise_t=.25,
+    options = dict(path=directory, device="cpu", task="avatar", gemm_backend=backend, timesteps=steps, i0_renoise_t=.25,
                    sink_frame_num=4, kv_cache_max_frames=10)
     load = dense.load_weights
 
@@ -233,6 +242,43 @@ class AvatarGraphTests(unittest.TestCase):
     @unittest.skipUnless(SM120, "requires RTX 5090 / SM120 and the Vidu attention wheels")
     def test_native_steady_replay_matches_upstream(self):
         self.check_sequence(cpu=False, steps=(0., .75, .953125, 1.))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA and the Vidu attention wheels")
+    @torch.inference_mode()
+    def test_bf16_offload_matches_resident_avatar(self):
+        with tempfile.TemporaryDirectory() as tmp, upstream(cpu=False) as dense:
+            root = Path(tmp)
+            steps = (0., .75, .953125, 1.)
+            tiny_backbones(dense, root, steps, backend="bf16", depth=3)
+            opts = dict(backend="bf16", device="cuda:0", timesteps=steps, i0_renoise_t=.25,
+                        sink_frame_num=4, kv_cache_max_frames=10, cache_dir=root / "cache", save_cache=True)
+            resident, _ = load_or_convert_backbone(root, **opts)
+            paged, info = load_or_convert_backbone(root, offload=True, **opts)
+            self.assertEqual(info["convert_ms"], 0.)
+            self.assertFalse((root / "cache").exists())
+            first = paged.vidu_blocks[0].source.block
+            self.assertEqual(first.self_attention.x_qkv.weight.device.type, "cpu")
+            self.assertEqual(first.self_attention.q_layernorm.weight.device.type, "cuda")
+            self.assertEqual(paged.patch_embed[0].weight.device.type, "cuda")
+            with self.assertRaisesRegex(ValueError, "GPU-resident"):
+                enable_avatar_cuda_graph(paged)
+
+            rng = torch.Generator().manual_seed(35)
+            request = dense.ViduS3AvatarBackboneRequest(
+                mode="prefill", prompt=torch.randn(1, 5, 32, generator=rng), seed=23, resolution=(32, 48),
+                cond_video_latent=torch.randn(1, 16, 1, 2, 3, generator=rng),
+                audio_ref=torch.randn(1, 4, 8, generator=rng), speech_cond=torch.randn(1, 8, 8, generator=rng),
+            )
+            for index in range(6):
+                if index:
+                    request = replace(request, mode="decode", cond_video_latent=None, prompt=None,
+                                      audio_ref=torch.randn(1, 4, 25, generator=rng),
+                                      speech_cond=torch.randn(1, 8, 25, generator=rng))
+                expected, actual = resident.infer(request), paged.infer(request)
+                torch.testing.assert_close(actual.video_latent, expected.video_latent, rtol=0, atol=0)
+            self.assertEqual(first.self_attention.x_qkv.weight.device.type, "cpu")
+            resident.release()
+            paged.release()
 
 
 if __name__ == "__main__":

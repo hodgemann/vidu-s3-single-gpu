@@ -23,7 +23,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vidu_s3_nvfp4.models import (
-    BACKBONE, DAC, INDEX, LIGHT, REFINER, SINGLE, TEXT, DEFAULT_WORKSPACE, WAN,
+    BACKBONE, BACKBONE_BF16, DAC, INDEX, LIGHT, REFINER, REFINER_BF16, SINGLE, TEXT, DEFAULT_WORKSPACE, WAN,
     WAV2VEC, WAV2VEC_FILES, atomic_json, check_shards, local_encoder_map,
     locked_root, tensor_header, weight_map,
 )
@@ -59,10 +59,15 @@ def arguments(argv=None):
     p.add_argument("--duration", type=float, default=4., help="Body seconds, in half-second increments")
     p.add_argument("--resolution", type=int, choices=(384, 512, 768), default=512)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--quant-backend", choices=("int8", "fp8", "nvfp4"), default="int8",
-                   help="Backbone linear format, converted from the local INT8 checkpoint (default: int8)")
-    p.add_argument("--refiner-quant-backend", choices=("int8", "fp8", "nvfp4"), default="int8",
-                   help="Refiner linear format, converted from the local INT8 checkpoint (default: int8)")
+    backends = ("int8", "fp8", "nvfp4", "bf16")
+    p.add_argument("--quant-backend", choices=backends, default="int8",
+                   help="Backbone linear format (default: int8). FP8 and NVFP4 use the INT8 export.")
+    p.add_argument("--refiner-quant-backend", choices=backends, default="int8",
+                   help="Refiner linear format (default: int8). FP8 and NVFP4 use the INT8 export.")
+    p.add_argument("--backbone-dir", type=Path, help="Override the local backbone checkpoint directory")
+    p.add_argument("--refiner-dir", type=Path, help="Override the local refiner checkpoint directory")
+    p.add_argument("--bf16-offload", action="store_true",
+                   help="Keep BF16 transformer blocks on CPU and prefetch each block for CUDA inference")
     p.add_argument("--quant-cache-dir", type=Path, metavar="PATH",
                    help="Load and save local NVFP4/FP8 safetensors in this directory")
     p.add_argument("--save-quant-cache", action=argparse.BooleanOptionalAction, default=None,
@@ -71,6 +76,8 @@ def arguments(argv=None):
                    help="Use a matching quantized cache (enabled with --quant-cache-dir)")
     p.add_argument("--cuda-graph", action=argparse.BooleanOptionalAction, default=False,
                    help="Capture the full-cache avatar denoising loop (default: disabled)")
+    p.add_argument("--kv-cache-max-frames", type=int, metavar="FRAMES",
+                   help="Total latent frames retained by the backbone attention cache (upstream default: 19)")
     p.add_argument("--timesteps", type=parse_timesteps, metavar="T0,T1,...",
                    help="Backbone Euler schedule (upstream default: 0,0.75,0.953125,1)")
     p.add_argument("--also-no-refiner", action=argparse.BooleanOptionalAction, default=True,
@@ -86,6 +93,13 @@ def arguments(argv=None):
         args.save_quant_cache = args.quant_cache_dir is not None
     if (args.load_quant_cache or args.save_quant_cache) and args.quant_cache_dir is None:
         p.error("--load-quant-cache and --save-quant-cache require --quant-cache-dir")
+    if args.bf16_offload:
+        if args.quant_backend != "bf16" and (args.skip_refiner or args.refiner_quant_backend != "bf16"):
+            p.error("--bf16-offload requires an enabled stage with the bf16 backend")
+        if args.cuda_graph and args.quant_backend == "bf16":
+            p.error("--cuda-graph cannot capture the offloaded BF16 backbone")
+    if args.kv_cache_max_frames is not None and (args.kv_cache_max_frames < 7 or (args.kv_cache_max_frames - 4) % 3):
+        p.error("--kv-cache-max-frames must retain the four sink frames plus at least one three-frame chunk (7, 10, 13, ...)")
     if not math.isfinite(args.duration) or args.duration < 1 or not (2 * args.duration).is_integer():
         p.error("--duration must be finite, at least 1 second, in exact 0.5 s increments")
     if not -(2**63) <= args.seed < 2**64:
@@ -99,6 +113,10 @@ def arguments(argv=None):
     elif not args.prompt.strip():
         p.error("--prompt must contain text")
     args.model_root = args.model_root.expanduser().resolve()
+    backbone = BACKBONE_BF16 if args.quant_backend == "bf16" else BACKBONE
+    refiner = REFINER_BF16 if args.refiner_quant_backend == "bf16" else REFINER
+    args.backbone_dir = (args.backbone_dir or args.model_root / backbone).expanduser().resolve()
+    args.refiner_dir = (args.refiner_dir or args.model_root / refiner).expanduser().resolve()
     args.out_dir = args.out_dir.expanduser().resolve()
     return args
 
@@ -122,7 +140,8 @@ def check_text_weights(directory):
     return config.encoder.hidden_size
 
 
-def check_models(root, skip_refiner, *, check_transformer_shards=True):
+def check_models(root, skip_refiner, *, backbone_dir=None, refiner_dir=None,
+                 backbone_backend="int8", refiner_backend="int8", check_transformer_shards=True):
     from engine.apps.checkpoint_manifest import read_export_manifest
 
     paths = [root / WAN, root / LIGHT, root / DAC / "config.json", root / DAC / SINGLE,
@@ -139,14 +158,17 @@ def check_models(root, skip_refiner, *, check_transformer_shards=True):
                  root / WAV2VEC / "preprocessor_config.json"):
         json.loads(path.read_text())
     text_dim = check_text_weights(root / TEXT)
-    exports = [(root / BACKBONE, "mini")]
+    backbone = BACKBONE_BF16 if backbone_backend == "bf16" else BACKBONE
+    exports = [(backbone_dir or root / backbone, "mini", backbone_backend)]
     if not skip_refiner:
-        exports.append((root / REFINER, "refiner"))
-    for directory, kind in exports:
+        refiner = REFINER_BF16 if refiner_backend == "bf16" else REFINER
+        exports.append((refiner_dir or root / refiner, "refiner", refiner_backend))
+    for directory, kind, backend in exports:
         manifest = read_export_manifest(directory, "avatar", kind)
         # The published Mini export labels this "gemm_backend", the Refiner "precision".
-        if manifest.get("gemm_backend", manifest.get("precision")) != "int8":
-            raise ValueError(f"Expected an INT8 export in {directory}")
+        precision = "bf16" if backend == "bf16" else "int8"
+        if manifest.get("gemm_backend", manifest.get("precision")) != precision:
+            raise ValueError(f"Expected a {precision.upper()} export in {directory}")
         config = json.loads((directory / "config.json").read_text())
         if config["video_channels"] != 48 or config["dac_channels"] != 64:
             raise ValueError(f"Unexpected Avatar channel configuration in {directory}")
@@ -218,7 +240,9 @@ def preflight(args):
     except (ImportError, OSError, RuntimeError, ValueError, KeyError) as exc:
         errors.append(f"media: {exc}")
     try:
-        check_models(args.model_root, args.skip_refiner, check_transformer_shards=args.check_only)
+        check_models(args.model_root, args.skip_refiner, backbone_dir=args.backbone_dir, refiner_dir=args.refiner_dir,
+                     backbone_backend=args.quant_backend, refiner_backend=args.refiner_quant_backend,
+                     check_transformer_shards=args.check_only)
     except (ImportError, OSError, RuntimeError, ValueError, KeyError) as exc:
         errors.append(f"checkpoints: {exc}")
     if errors:
@@ -400,8 +424,10 @@ def generate_backbone(args, data, record, *, report=None):
         report = record
     low = []
     h, w = data["low_hw"]
-    model, info = load_or_convert_backbone(args.model_root / BACKBONE, backend=args.quant_backend, device=DEVICE,
-                                           timesteps=args.timesteps, **cache_options(args))
+    history = {} if args.kv_cache_max_frames is None else {"kv_cache_max_frames": args.kv_cache_max_frames}
+    model, info = load_or_convert_backbone(args.backbone_dir, backend=args.quant_backend, device=DEVICE,
+                                          timesteps=args.timesteps, offload=args.bf16_offload and args.quant_backend == "bf16",
+                                          **history, **cache_options(args))
     with releasing(model):
         record.update(info)
         report["timesteps"] = list(model.timesteps)
@@ -513,8 +539,9 @@ def decode_refined(args, data, low, raw, record):
     with timed(record, "vae_load_ms", gpu=True):
         vae = make_vae(args.model_root, light=True, feedback=True)
     with releasing(vae), raw.open("wb") as stream:
-        model, info = load_or_convert_refiner(args.model_root / REFINER, backend=args.refiner_quant_backend,
-                                              device=DEVICE, **cache_options(args))
+        model, info = load_or_convert_refiner(args.refiner_dir, backend=args.refiner_quant_backend, device=DEVICE,
+                                              offload=args.bf16_offload and args.refiner_quant_backend == "bf16",
+                                              **cache_options(args))
         record.update(info, refiner_load_ms=info["load_ms"], refiner_convert_ms=info["convert_ms"])
         collect_peak(record)
         torch.cuda.reset_peak_memory_stats(0)
@@ -702,6 +729,7 @@ def main():
     os.environ["HF_HUB_OFFLINE"] = "1"
     data = preflight(args)
     settings = {"vidu_root": str(args.vidu_root), "model_root": str(args.model_root),
+                "backbone_dir": str(args.backbone_dir), "refiner_dir": str(args.refiner_dir),
                 "image": str(args.image), "audio": str(args.audio),
                 "reference_timeline": str(args.reference_timeline) if args.reference_timeline is not None else None,
                 "prompt_file": str(args.prompt_file) if args.prompt_file else None, "prompt": args.prompt,
@@ -709,7 +737,8 @@ def main():
                 "low_hw": data["low_hw"], "high_hw": data["high_hw"], "expected_frames": data["expected_frames"],
                 "backbone_chunks": len(data["schedule"]), "also_no_refiner": args.also_no_refiner,
                 "skip_refiner": args.skip_refiner, "quant_backend": args.quant_backend, "cuda_graph": args.cuda_graph,
-                "refiner_quant_backend": args.refiner_quant_backend,
+                "refiner_quant_backend": args.refiner_quant_backend, "bf16_offload": args.bf16_offload,
+                "kv_cache_max_frames": args.kv_cache_max_frames,
                 "quant_cache_dir": str(args.quant_cache_dir) if args.quant_cache_dir else None,
                 "load_quant_cache": args.load_quant_cache, "save_quant_cache": args.save_quant_cache,
                 "timesteps": list(args.timesteps or DEFAULT_AVATAR_TIMESTEPS)}
@@ -718,7 +747,7 @@ def main():
         return
     with locked_root(args.out_dir), tempfile.TemporaryDirectory(dir=args.out_dir, prefix=".avatar-") as work:
         report = {"schema_version": 1, "status": "running", "settings": settings, **settings, "stages": {}, "outputs": {},
-                  "backbone_convert_ms": 0.0 if args.quant_backend == "int8" else None,
+                  "backbone_convert_ms": 0.0 if args.quant_backend in ("int8", "bf16") else None,
                   "backbone_conversion_peak_vram": None, "backbone_steady_peak_vram": None,
                   "cuda_graph_stats": {"captures": 0, "replays": 0}}
         start = time.perf_counter()

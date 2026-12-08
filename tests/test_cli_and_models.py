@@ -58,6 +58,26 @@ class CliTests(unittest.TestCase):
             self.assertEqual(settings["quant_cache_dir"], str(Path(tmp).resolve()))
             self.assertTrue(settings["load_quant_cache"] and settings["save_quant_cache"])
 
+    def test_bf16_checkpoint_paths_and_cuda_graph_validation(self):
+        args = runner.arguments(["--model-root", "models", "--quant-backend", "bf16", "--bf16-offload",
+                                 "--refiner-dir", "custom-refiner", "--kv-cache-max-frames", "10"])
+        self.assertEqual(args.backbone_dir, Path("models", models.BACKBONE_BF16).resolve())
+        self.assertEqual(args.refiner_dir, Path("custom-refiner").resolve())
+        self.assertEqual(args.refiner_quant_backend, "int8")
+        self.assertEqual(args.kv_cache_max_frames, 10)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            runner.arguments(["--quant-backend", "bf16", "--bf16-offload", "--cuda-graph"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            runner.arguments(["--kv-cache-max-frames", "8"])
+
+    def test_bf16_backbone_only_download(self):
+        directory = models.BACKBONE_BF16
+        files = {str(directory / name): Mock() for name in ("config.json", "export_manifest.json", models.SINGLE)}
+        selected, encoder = download.plan_files("GensPI/Vidu-S3", files, precision="bf16",
+                                               skip_refiner=True, transformers_only=True)
+        self.assertEqual(set(selected), {Path(name) for name in files})
+        self.assertIsNone(encoder)
+
     def test_download_workspace_sources_and_refiner_selection(self):
         self.assertEqual(download.arguments([]).source, "hf")
         opts = download.arguments(["--root", "workspace", "--source", "modelscope", "--skip-refiner", "--dry-run"])

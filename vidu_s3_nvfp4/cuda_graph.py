@@ -164,6 +164,8 @@ def enable_avatar_cuda_graph(model) -> AvatarCudaGraphRunner:
     """Install on this avatar instance's normal infer/release entry points. Idempotent."""
     if model.task != "avatar":
         raise ValueError("Avatar CUDA graphs require an avatar backbone")
+    if getattr(model, "bf16_block_offload", False):
+        raise ValueError("Avatar CUDA graphs require GPU-resident backbone weights")
     runner = getattr(model, "avatar_cuda_graph_runner", None)
     if runner is None:
         runner = AvatarCudaGraphRunner(model)

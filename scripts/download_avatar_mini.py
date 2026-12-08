@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the Avatar Mini INT8 exports, conditioners and encoder-only T5Gemma."""
+"""Fetch Avatar Mini exports, conditioners and encoder-only T5Gemma."""
 
 import argparse
 from contextlib import nullcontext
@@ -21,7 +21,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vidu_s3_nvfp4.models import (
-    BACKBONE, DAC, INDEX, LIGHT, REFINER, SINGLE, TEXT, DEFAULT_WORKSPACE, WAN,
+    BACKBONE, BACKBONE_BF16, DAC, INDEX, LIGHT, REFINER, REFINER_BF16, SINGLE, TEXT, DEFAULT_WORKSPACE, WAN,
     WAV2VEC, WAV2VEC_FILES, atomic_json, check_shards, encoder_map, locked_root, tensor_header, weight_map,
 )
 
@@ -128,13 +128,17 @@ def inventory(source, repo):
     return files
 
 
-def plan_files(repo, files, *, skip_refiner=False):
+def plan_files(repo, files, *, skip_refiner=False, precision="int8", transformers_only=False):
     # Map local relative names to individual pinned objects. Never request a full snapshot.
     selected = {}
     t5_weights = None
     if repo == "GensPI/Vidu-S3":
-        for directory in ((BACKBONE,) if skip_refiner else (BACKBONE, REFINER)):
+        backbone, refiner = (BACKBONE_BF16, REFINER_BF16) if precision == "bf16" else (BACKBONE, REFINER)
+        for directory in ((backbone,) if skip_refiner else (backbone, refiner)):
             names = ["config.json", "export_manifest.json"]
+            if str(directory / names[0]) not in files:
+                detail = " Use --skip-refiner to fetch the backbone." if directory == refiner else ""
+                raise ValueError(f"{repo} has no {precision.upper()} export at {directory}.{detail}")
             index = files.get(str(directory / INDEX))
             if index is None:
                 names.append(SINGLE)
@@ -143,8 +147,9 @@ def plan_files(repo, files, *, skip_refiner=False):
                 names.append(INDEX)  # Publish the index after all its shards.
             for name in names:
                 selected[directory / name] = files[str(directory / name)]
-        for path in (LIGHT, DAC / "config.json", DAC / SINGLE):
-            selected[path] = files[str(path)]
+        if not transformers_only:
+            for path in (LIGHT, DAC / "config.json", DAC / SINGLE):
+                selected[path] = files[str(path)]
     elif repo.startswith("Wan-AI/"):
         selected[WAN] = files[WAN.name]
     elif repo.startswith("facebook/"):
@@ -252,6 +257,9 @@ def arguments(argv=None):
     parser.add_argument("--model-root", type=Path, help="Set the checkpoint directory directly")
     parser.add_argument("--source", choices=("hf", "modelscope"), default="hf",
                         help="Use Hugging Face or the ModelScope mirror for mainland China")
+    parser.add_argument("--precision", choices=("int8", "bf16"), default="int8",
+                        help="Transformer export precision (default: int8)")
+    parser.add_argument("--transformers-only", action="store_true", help="Omit the VAEs and CPU encoders")
     parser.add_argument("--skip-refiner", action="store_true", help="Omit the 12.9B Avatar Refiner")
     parser.add_argument("--skip-t5", action="store_true", help="Reuse an existing local T5Gemma encoder")
     parser.add_argument("--dry-run", action="store_true", help="List files and sizes using remote metadata only")
@@ -263,14 +271,17 @@ def arguments(argv=None):
 def main():
     args = arguments()
     root = args.model_root
-    repos = ["GensPI/Vidu-S3", "Wan-AI/Wan2.2-TI2V-5B", "facebook/wav2vec2-base-960h"]
-    if not args.skip_t5:
-        repos.append("google/t5gemma-9b-9b-prefixlm-it")
+    repos = ["GensPI/Vidu-S3"]
+    if not args.transformers_only:
+        repos.extend(("Wan-AI/Wan2.2-TI2V-5B", "facebook/wav2vec2-base-960h"))
+        if not args.skip_t5:
+            repos.append("google/t5gemma-9b-9b-prefixlm-it")
     total = 0
     with nullcontext() if args.dry_run else locked_root(root):
         for repo in repos:
             log(f"{repo} via {args.source}")
-            selected, mapping = plan_files(repo, inventory(args.source, repo), skip_refiner=args.skip_refiner)
+            selected, mapping = plan_files(repo, inventory(args.source, repo), skip_refiner=args.skip_refiner,
+                                           precision=args.precision, transformers_only=args.transformers_only)
             materialize(root, selected, mapping, args.dry_run)
             size = sum(f.size for f in selected.values())
             total += size

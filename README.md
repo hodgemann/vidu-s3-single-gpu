@@ -46,6 +46,42 @@ Run these four steps from this repository on Linux x86-64 with an RTX 5090, a CU
      --out-dir "$VIDU_S3_ROOT/outputs/warm"
    ```
 
+## Offline FP8 on one RTX 4090
+
+After setup, use the INT8 checkpoints from the quick start as the source for rowwise FP8 conversion. The smaller attention window reduces the number of previous latent frames available to the backbone and can change motion across longer sequences.
+
+```bash
+"$PY" scripts/run_avatar_mini.py --resolution 384 --duration 4.5 \
+  --quant-backend fp8 --kv-cache-max-frames 10 --skip-refiner \
+  --quant-cache-dir "$CACHE" --out-dir "$VIDU_S3_ROOT/outputs/fp8-384"
+```
+
+Backbone measurements on an RTX 4090 with PyTorch `2.11.0+cu130`, synthetic conditioning, and 4.5 seconds of body chunks. Peak VRAM is PyTorch's allocated memory during the backbone stage. The p50 and p95 exclude prefill and the first body chunk.
+
+| Resolution preset | KV cache (latent frames) | Peak allocated VRAM | Chunk p50 / p95 |
+| --- | ---: | ---: | ---: |
+| 384 | 19 | 20.58 GiB | 1.69 / 79.15 s |
+| 384 | 10 | 18.41 GiB | 0.95 / 0.98 s |
+| 512 | 10 | 20.91 GiB | 1.72 / 1.73 s |
+
+The 512 run with the 19-frame cache was stopped after a single body chunk took 272 seconds.
+
+## Offline BF16 backbone with CPU offload
+
+Use the published BF16 export to run the backbone at its original weight precision. Keep the conditioners from the quick start and fetch the BF16 transformer separately. The BF16 backbone is about 35.8 GiB on disk. The published Avatar Refiner uses the INT8 export. [Vidu-S3 model repository](https://huggingface.co/GensPI/Vidu-S3)
+
+```bash
+"$PY" scripts/download_avatar_mini.py --root "$VIDU_S3_ROOT" \
+  --precision bf16 --transformers-only --skip-refiner
+"$PY" scripts/run_avatar_mini.py --resolution 384 --duration 9 \
+  --quant-backend bf16 --bf16-offload --skip-refiner \
+  --out-dir "$VIDU_S3_ROOT/outputs/bf16-384"
+```
+
+With `--bf16-offload`, the runner retains the embeddings, norms and output layers on the GPU. It uses a separate CUDA stream to prefetch one block's linear weights ahead of compute. Each conditioning and denoising pass streams the linear weights over PCIe. Use eager execution with block offload. If the BF16 export is stored elsewhere, pass its checkpoint directory with `--backbone-dir`.
+
+To use the Avatar Refiner with a BF16 backbone, download the default INT8 refiner and omit `--skip-refiner` when running inference. If you have a local BF16 refiner export, use `--refiner-quant-backend bf16 --refiner-dir PATH`.
+
 ## Official-example RTX 5090 benchmark
 
 All runs below use the upstream bundled example (`assets/avatar_example_image.png`, `assets/avatar_example_audio.wav`, `assets/avatar_example_prompt.json`) at **9.0 seconds** (217 frames @ 24 fps, 18 body chunks), seed `0`, default Euler schedule (`0, 0.75, 0.953125, 1`), eager backbone, on one **NVIDIA GeForce RTX 5090 (32 GB)** with PyTorch `2.11.0+cu130` and upstream revision `8bbc0e7fa769`. At 24 fps, each 12-frame body chunk has a **500 ms** real-time budget.

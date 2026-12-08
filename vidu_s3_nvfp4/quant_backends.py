@@ -234,9 +234,9 @@ def convert_quantized_model(model: nn.Module, backend: str, device: torch.device
     native parameters and buffers.
     """
     device = torch.device(device)
-    if backend not in ("int8", "fp8", "nvfp4"):
+    if backend not in ("int8", "fp8", "nvfp4", "bf16"):
         raise ValueError(f"Unknown quantization backend {backend!r}")
-    if backend != "int8":
+    if backend in ("fp8", "nvfp4"):
         from engine.transformer.modules.quantized import Int8Linear
 
         factory = Fp8RowwiseLinear if backend == "fp8" else Nvfp4Linear
@@ -652,27 +652,31 @@ def _cached_model(cls, options, weights_path, meta_path, identity, device):
     return model
 
 
-def _load_dense(kind, checkpoint_dir, backend, device, task, timesteps, cache_dir, load_cache, save_cache, kwargs):
+def _load_dense(kind, checkpoint_dir, backend, device, task, timesteps, cache_dir, load_cache, save_cache, offload, kwargs):
     start = time.perf_counter()
     device = torch.device(device)
-    if backend not in ("int8", "fp8", "nvfp4") or task not in ("avatar", "editing"):
+    if backend not in ("int8", "fp8", "nvfp4", "bf16") or task not in ("avatar", "editing"):
         raise ValueError(f"Unknown backend {backend!r} or task {task!r}")
-    if kwargs.pop("gemm_backend", None) not in (None, "int8"):
-        raise ValueError("Quantization uses the upstream INT8 export")
+    export_backend = "bf16" if backend == "bf16" else "int8"
+    converted = backend in ("fp8", "nvfp4")
+    if kwargs.pop("gemm_backend", None) not in (None, export_backend):
+        raise ValueError(f"{backend} requires the upstream {export_backend.upper()} export")
+    if offload and (backend != "bf16" or task != "avatar" or device.type != "cuda"):
+        raise ValueError("BF16 block offload requires an Avatar BF16 model on CUDA")
     cp_group = kwargs.get("cp_group")
-    if backend != "int8" and cp_group is not None and torch.distributed.get_world_size(cp_group) > 1:
-        raise ValueError("Converted linears require single-device execution for each model")
+    if (converted or offload) and cp_group is not None and torch.distributed.get_world_size(cp_group) > 1:
+        raise ValueError("Weight conversion and BF16 block offload require single-device execution for each model")
 
     module = importlib.import_module(f"engine.transformer.models.dense_{kind}")
     cls = module.ViduS3DenseBackbone if kind == "backbone" else module.ViduS3DenseRefiner
-    options = dict(kwargs, path=Path(checkpoint_dir).expanduser(), task=task, device=device, gemm_backend="int8")
+    options = dict(kwargs, path=Path(checkpoint_dir).expanduser(), task=task, device=device, gemm_backend=export_backend)
     steps = None
     if kind == "backbone":
         if timesteps is None:
             timesteps = (0., .75, .953125, 1.) if task == "avatar" else (0., .75, 1.)
         options["timesteps"] = steps = list(map(float, timesteps))
     info = dict(cache_hit=False, cache_saved=False, cache_path=None, load_ms=0., convert_ms=0., cache_save_ms=0.)
-    use_cache = cache_dir is not None and backend != "int8" and (load_cache or save_cache)
+    use_cache = cache_dir is not None and converted and (load_cache or save_cache)
     if use_cache:
         subfolder = Path(kwargs.get("subfolder") or "")
         if subfolder.is_absolute() or ".." in subfolder.parts:
@@ -696,10 +700,14 @@ def _load_dense(kind, checkpoint_dir, backend, device, task, timesteps, cache_di
                 return model, info
 
     # Upstream's load_weights and precompute_adaln both work on the CPU.
-    # Delay the final device move until conversion to avoid a full GPU INT8 copy.
-    model = _construct_dense(cls, options, defer_move=backend != "int8")
+    # Conversion and BF16 paging both need the original weights on CPU.
+    model = _construct_dense(cls, options, defer_move=converted or offload)
+    if offload:
+        from .block_offload import offload_bf16_blocks
+
+        model = offload_bf16_blocks(model, refiner=kind == "refiner")
     info["load_ms"] = _elapsed_ms(start, device)
-    if backend != "int8":
+    if converted:
         start = time.perf_counter()
         model = convert_quantized_model(model, backend, device)
         if kind == "refiner":
@@ -718,15 +726,15 @@ def _load_dense(kind, checkpoint_dir, backend, device, task, timesteps, cache_di
 def load_or_convert_backbone(checkpoint_dir: Path, *, backend: str, device: str | torch.device,
                              task: str = "avatar", timesteps: Sequence[float] | None = None,
                              cache_dir: Path | None = None, load_cache: bool = True,
-                             save_cache: bool = False, **kwargs) -> tuple[nn.Module, dict]:
+                             save_cache: bool = False, offload: bool = False, **kwargs) -> tuple[nn.Module, dict]:
     """Load Mini, optionally restoring or publishing its locally converted weights."""
     return _load_dense("backbone", checkpoint_dir, backend, device, task, timesteps, cache_dir,
-                       load_cache, save_cache, kwargs)
+                       load_cache, save_cache, offload, kwargs)
 
 
 def load_or_convert_refiner(checkpoint_dir: Path, *, backend: str, device: str | torch.device,
                             task: str = "avatar", cache_dir: Path | None = None, load_cache: bool = True,
-                            save_cache: bool = False, **kwargs) -> tuple[nn.Module, dict]:
+                            save_cache: bool = False, offload: bool = False, **kwargs) -> tuple[nn.Module, dict]:
     """Load the dense Refiner with its own folded buffers and independent cache identity."""
     return _load_dense("refiner", checkpoint_dir, backend, device, task, None, cache_dir,
-                       load_cache, save_cache, kwargs)
+                       load_cache, save_cache, offload, kwargs)
