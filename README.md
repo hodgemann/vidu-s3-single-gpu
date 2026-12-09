@@ -1,8 +1,10 @@
 [English](README.md) | [中文](README_ZH.md)
 
-# Vidu S3 Avatar Mini on one RTX 5090
+# Vidu S3 Avatar Mini on one RTX 4090 or RTX 5090
 
-Run the 19.2B Avatar Mini backbone and optional 12.9B Avatar Refiner on **one 32 GB RTX 5090**. The runner encodes text and audio on CPU, encodes the reference images on GPU, then releases each GPU stage before starting the next. It builds the upstream WVAE on the selected device with `parallel=False`, so a plain Python process can run inference without `torchrun` or an NCCL process group. [Upstream Vidu-S3](https://github.com/shengshu-ai/Vidu-S3) · [WVAE issue draft](docs/UPSTREAM_WVAE_ISSUE.md)
+Run the 19.2B Avatar Mini backbone and optional 12.9B Avatar Refiner on a single GPU. The **24 GB RTX 4090** supports rowwise FP8 and runs the official BF16 Mini weights with CPU offload. The **32 GB RTX 5090** also supports native NVFP4. [RTX 4090 FP8](#offline-inference-on-one-rtx-4090) · [BF16 Mini with CPU offload](#offline-bf16-backbone-with-cpu-offload) · [RTX 5090 NVFP4](#official-example-rtx-5090-benchmark)
+
+The runner encodes text and audio on CPU, encodes the reference images on GPU, then releases each GPU stage before starting the next. It builds the upstream WVAE on the selected device with `parallel=False`, so a plain Python process can run inference without `torchrun` or an NCCL process group. [Upstream Vidu-S3](https://github.com/shengshu-ai/Vidu-S3) · [WVAE issue draft](docs/UPSTREAM_WVAE_ISSUE.md)
 
 **Code only · MIT.** Download weights directly from their publishers. The Vidu territorial and commercial terms and Google's Gemma terms apply to the respective models. [Code license](LICENSE) · [Model terms below](#license-and-model-terms)
 
@@ -13,7 +15,9 @@ Run the 19.2B Avatar Mini backbone and optional 12.9B Avatar Refiner on **one 32
 
 ## Quick start
 
-Run these four steps from this repository on Linux x86-64 with an RTX 5090, a CUDA 13-compatible driver and either `uv` or `conda` on `PATH`. The upstream GPU wheels target CPython 3.14 and PyTorch `2.11.0+cu130`. Allow host RAM for CPU conditioning and conversion, and local disk for the upstream files, converted weights and temporary files during cache replacement. [Upstream requirements](https://github.com/shengshu-ai/Vidu-S3/blob/8bbc0e7fa769264212d85b4ab2eb1d3572b6bf85/requirements.txt) · [GPU compute capabilities](https://developer.nvidia.com/cuda/gpus)
+Set up from this repository on Linux x86-64 with a CUDA 13-compatible driver and either `uv` or `conda` on `PATH`. The upstream GPU wheels target CPython 3.14 and PyTorch `2.11.0+cu130`. Allow host RAM for CPU conditioning and conversion, and local disk for the upstream files, converted weights and temporary files during cache replacement. [Upstream requirements](https://github.com/shengshu-ai/Vidu-S3/blob/8bbc0e7fa769264212d85b4ab2eb1d3572b6bf85/requirements.txt) · [GPU compute capabilities](https://developer.nvidia.com/cuda/gpus)
+
+Steps 1 and 2 set up both GPUs. Steps 3 and 4 run NVFP4 on the RTX 5090. For the RTX 4090, continue after step 2 with one of these commands. [FP8](#offline-inference-on-one-rtx-4090) · [BF16 with CPU offload](#offline-bf16-backbone-with-cpu-offload)
 
 1. **Set up the workspace.** The script installs the upstream environment and this package in editable mode.
 

@@ -1,8 +1,10 @@
 [English](README.md) | [中文](README_ZH.md)
 
-# 在单张 RTX 5090 上运行 Vidu S3 Avatar Mini
+# 在单张 RTX 4090 或 RTX 5090 上运行 Vidu S3 Avatar Mini
 
-一张 **32 GB RTX 5090** 即可分阶段运行 19.2B 的 Avatar Mini 主干和可选的 12.9B Avatar Refiner。文本和音频在 CPU 上编码，参考图在 GPU 上编码。每个 GPU 阶段完成后释放模型，再加载下一阶段。运行器以 `parallel=False` 在指定设备上构建上游 WVAE，单个 Python 进程即可推理，无需 `torchrun` 或 NCCL 进程组。[Vidu-S3 上游仓库](https://github.com/shengshu-ai/Vidu-S3) · [WVAE 问题草案](docs/UPSTREAM_WVAE_ISSUE.md)
+单张显卡即可分阶段运行 19.2B 的 Avatar Mini 主干和可选的 12.9B Avatar Refiner。**24 GB RTX 4090** 支持逐行 FP8，也可通过 CPU 卸载运行官方 BF16 Mini 权重。**32 GB RTX 5090** 还支持原生 NVFP4。[RTX 4090 FP8](#单张-rtx-4090-离线推理) · [BF16 Mini 与 CPU 卸载](#bf16-主干与-cpu-卸载) · [RTX 5090 NVFP4](#rtx-5090-官方样例基准)
+
+文本和音频在 CPU 上编码，参考图在 GPU 上编码。每个 GPU 阶段完成后释放模型，再加载下一阶段。运行器以 `parallel=False` 在指定设备上构建上游 WVAE，单个 Python 进程即可推理，无需 `torchrun` 或 NCCL 进程组。[Vidu-S3 上游仓库](https://github.com/shengshu-ai/Vidu-S3) · [WVAE 问题草案](docs/UPSTREAM_WVAE_ISSUE.md)
 
 **仅分发代码，采用 MIT 许可证。** 权重由用户直接从发布方下载。Vidu 的地域、商业收入条款和 Google 的 Gemma 条款分别适用于对应模型。[代码许可证](LICENSE) · [模型许可说明](#代码与模型许可)
 
@@ -13,7 +15,9 @@
 
 ## 四步快速开始
 
-在本仓库根目录执行以下命令。GPU 环境需要 Linux x86-64、RTX 5090、支持 CUDA 13 的驱动，以及 `PATH` 中的 `uv` 或 `conda`。上游 GPU wheel 对应 CPython 3.14 与 PyTorch `2.11.0+cu130`。CPU 编码、权重转换需要主机内存，磁盘须能容纳原始权重、转换缓存及替换缓存时的临时文件。[上游环境依赖](https://github.com/shengshu-ai/Vidu-S3/blob/8bbc0e7fa769264212d85b4ab2eb1d3572b6bf85/requirements.txt) · [GPU 计算能力表](https://developer.nvidia.com/cuda/gpus)
+在本仓库根目录执行以下命令。GPU 环境需要 Linux x86-64、支持 CUDA 13 的驱动，以及 `PATH` 中的 `uv` 或 `conda`。上游 GPU wheel 对应 CPython 3.14 与 PyTorch `2.11.0+cu130`。CPU 编码、权重转换需要主机内存，磁盘须能容纳原始权重、转换缓存及替换缓存时的临时文件。[上游环境依赖](https://github.com/shengshu-ai/Vidu-S3/blob/8bbc0e7fa769264212d85b4ab2eb1d3572b6bf85/requirements.txt) · [GPU 计算能力表](https://developer.nvidia.com/cuda/gpus)
+
+第 1、2 步适用于两种显卡。第 3、4 步在 RTX 5090 上运行 NVFP4。使用 RTX 4090 时，完成第 2 步后可选用以下命令。[FP8](#单张-rtx-4090-离线推理) · [BF16 与 CPU 卸载](#bf16-主干与-cpu-卸载)
 
 1. **创建工作区和运行环境。** 脚本安装上游依赖，并以可编辑模式安装本包。
 
@@ -45,6 +49,42 @@
      --quant-backend nvfp4 --skip-refiner --quant-cache-dir "$CACHE" \
      --out-dir "$VIDU_S3_ROOT/outputs/warm"
    ```
+
+## 单张 RTX 4090 离线推理
+
+完成快速开始的前两步后，可将已下载的 INT8 权重转换为逐行 FP8。缩短注意力窗口会减少主干可使用的历史潜变量帧数，可能改变较长视频中的动作表现。
+
+```bash
+"$PY" scripts/run_avatar_mini.py --resolution 384 --duration 4.5 \
+  --quant-backend fp8 --kv-cache-max-frames 10 --skip-refiner \
+  --quant-cache-dir "$CACHE" --out-dir "$VIDU_S3_ROOT/outputs/fp8-384"
+```
+
+以下是在 2026 年 12 月 8 日使用 24 GiB RTX 4090、PyTorch `2.11.0+cu130` 和上游样例测得的结果。各次运行使用种子 `0` 与默认 Euler 时间步，生成 4.5 秒正文块。每个 MP4 均验证为 24 fps、109 帧，并含 48 kHz 双声道音轨。显存为主干阶段 PyTorch 的已分配峰值，正文块 p50 和 p95 排除了预填充及首个正文块。
+
+| 主干与分辨率预设 | KV 缓存（潜变量帧） | LightVAE 输出 | 已分配显存峰值 | 正文块 p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| FP8，384 | 10 | 288×512 | 18.45 GiB | 0.96 / 0.97 秒 |
+| FP8，512 | 10 | 384×688 | 20.96 GiB | 1.72 / 1.73 秒 |
+| BF16 与 CPU 卸载，384 | 19 | 288×512 | 7.28 GiB | 15.27 / 15.35 秒 |
+
+两次 FP8 运行均命中量化缓存。每次 CPU 条件编码耗时 274–276 秒。使用默认的 19 帧注意力窗口和合成条件输入时，384 预设的最后三个正文块各耗时 46–82 秒。512 预设在单个正文块耗时 272 秒后停止测试。
+
+## BF16 主干与 CPU 卸载
+
+使用官方 BF16 权重可以保持主干的原始权重精度。沿用快速开始下载的条件编码器，再单独下载 BF16 主干。BF16 主干权重约占 35.8 GiB 磁盘空间。官方 Avatar Refiner 使用 INT8 权重。[Vidu-S3 模型仓库](https://huggingface.co/GensPI/Vidu-S3)
+
+```bash
+"$PY" scripts/download_avatar_mini.py --root "$VIDU_S3_ROOT" \
+  --precision bf16 --transformers-only --skip-refiner
+"$PY" scripts/run_avatar_mini.py --resolution 384 --duration 9 \
+  --quant-backend bf16 --bf16-offload --skip-refiner \
+  --out-dir "$VIDU_S3_ROOT/outputs/bf16-384"
+```
+
+`--bf16-offload` 将嵌入层、归一化层和输出层保留在 GPU 上，并通过独立的 CUDA 流预取下一个块的线性层权重。条件计算和去噪时，线性层权重均通过 PCIe 传输。块卸载使用 eager 执行。如果 BF16 权重存放在其他位置，可用 `--backbone-dir` 指定目录。
+
+如需搭配 Avatar Refiner，下载默认 INT8 Refiner，运行时去掉 `--skip-refiner`。RTX 4090 实测生成了 576×1024 的 MP4，Refiner 阶段的已分配显存峰值为 12.76 GiB。如果已有本地 BF16 Refiner 权重，可传入 `--refiner-quant-backend bf16 --refiner-dir PATH`。
 
 ## RTX 5090 官方样例基准
 
