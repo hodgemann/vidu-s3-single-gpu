@@ -4,12 +4,12 @@
 
 一张 **32 GB RTX 5090** 即可分阶段运行 19.2B 的 Avatar Mini 主干和可选的 12.9B Avatar Refiner。文本和音频在 CPU 上编码，参考图在 GPU 上编码。每个 GPU 阶段完成后释放模型，再加载下一阶段。运行器以 `parallel=False` 在指定设备上构建上游 WVAE，单个 Python 进程即可推理，无需 `torchrun` 或 NCCL 进程组。[Vidu-S3 上游仓库](https://github.com/shengshu-ai/Vidu-S3) · [WVAE 问题草案](docs/UPSTREAM_WVAE_ISSUE.md)
 
-**仅分发代码，采用 MIT 许可证。** 权重由用户直接从发布方下载。Vidu 的地域、商业收入条款和 Google 的 Gemma 条款分别适用于对应模型。输出 MP4 保留上游水印。[代码许可证](LICENSE) · [模型许可说明](#代码与模型许可)
+**仅分发代码，采用 MIT 许可证。** 权重由用户直接从发布方下载。Vidu 的地域、商业收入条款和 Google 的 Gemma 条款分别适用于对应模型。[代码许可证](LICENSE) · [模型许可说明](#代码与模型许可)
 
 - **Blackwell SM120 原生 NVFP4。** 使用 PyTorch `torch.nn.functional.scaled_mm` 计算打包的 E2M1 权重和激活。融合 Triton 核通过内联 PTX `cvt.rn.satfinite.e2m1x2.f32` 将两个值打包为一个字节，同时按 `SWIZZLE_32_4_4` 布局写入 E4M3 块尺度。主干和 Refiner 也可分别选择逐行 FP8 后端。[PyTorch scaled_mm](https://docs.pytorch.org/docs/2.11/generated/torch.nn.functional.scaled_mm.html)
 - **无需额外下载量化权重。** 首次在本地转换官方分组 INT8 权重。后续运行从 safetensors 和 JSON 元数据直接恢复到目标设备（Mini 主干 `9.7 GiB`、Refiner `5.2 GiB`），全程无需 pickle。RTX 5090 实测热加载耗时：**Mini `2.46 秒`**（OS 页缓存命中）、**Refiner `0.69–0.75 秒`**，且 `convert_ms = 0`。
 - **仅下载 T5Gemma 编码器所需分片。** 下载器根据官方索引选择包含编码器张量的分片，跳过五个仅含解码器的分片，节省 **20.66 GiB**。每个文件均按发布方提供的校验值验证。
-- **两种 2× 输出方式。** 可使用官方潜空间 Refiner 和高分辨率反馈，也可在带水印的 Mini 输出上测试像素超分。基准脚本支持 `realesr-animevideov3`、`RealESRGAN_x2plus` 和双三次插值。
+- **两种 2× 输出方式。** 可使用官方潜空间 Refiner 和高分辨率反馈，也可在 Mini 输出上测试像素超分。基准脚本支持 `realesr-animevideov3`、`RealESRGAN_x2plus` 和双三次插值。
 
 ## 四步快速开始
 
@@ -52,7 +52,7 @@
 
 ![RTX 5090 官方样例四路对比图](assets/comparison_grid.jpg)
 
-> 完整 9 秒四路同屏对比视频（含同步音频并完整保留上游水印）：[`assets/official_comparison_4way.mp4`](assets/official_comparison_4way.mp4)
+> 完整 9 秒四路同屏对比视频（含同步音频）：[`assets/official_comparison_4way.mp4`](assets/official_comparison_4way.mp4)
 
 ### 延迟与显存对比（每 12 帧正文块，实时红线 = 500 ms）
 
@@ -86,7 +86,7 @@ RTX 5090 上全部 **32/32 项单元测试**（28 项 CPU 单测 + 4 项 SM120 �
   --report "$VIDU_S3_ROOT/outputs/warm/anime_2x.json"
 ```
 
-接入流式服务时，在 LightVAE 解码每个块后做超分，并在最终编码时保留水印。将主干、解码、超分和传输的合计耗时与 500 ms 比较。文件基准单独报告模型的每块耗时和处理整个文件的吞吐率。
+接入流式服务时，在 LightVAE 解码每个块后做超分。将主干、解码、超分和传输的合计耗时与 500 ms 比较。文件基准单独报告模型的每块耗时和处理整个文件的吞吐率。
 
 ### 双卡，Mini + 官方 NVFP4 Refiner 实时方案
 
@@ -135,7 +135,7 @@ CPU 验证可在独立的 Python ≥3.11 环境中安装本项目的 `test` 可�
 
 ## 代码与模型许可
 
-本仓库仅分发集成代码，采用 **MIT License**。模型权重、转换缓存和样例媒体均由用户另行取得或在本地生成。示例文件由上游仓库提供。输出编码使用上游 `watermark_filter(w)`。[MIT License](LICENSE)
+本仓库仅分发集成代码，采用 **MIT License**。模型权重、转换缓存和样例媒体均由用户另行取得或在本地生成。示例文件由上游仓库提供。[MIT License](LICENSE)
 
 Vidu 权重直接从 GensPI 下载，适用 **Vidu S3 Community Model License Agreement**。在欧盟、英国、美国或韩国使用须另行获得书面授权。被许可方及其关联方来自协议所涵盖产品或服务的年度总收入超过 **100 万美元**时，须主动通知许可方，并在继续商业使用前取得单独书面授权。收入计算口径及其他条件请查阅协议原文。[GensPI/Vidu-S3 权重](https://huggingface.co/GensPI/Vidu-S3) · [Vidu 模型协议](https://huggingface.co/GensPI/Vidu-S3/blob/main/LICENSE)
 

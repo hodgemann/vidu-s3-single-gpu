@@ -608,7 +608,6 @@ def probe_video(path, hw, expected):
 
 
 def mux(raw, wav, target, hw, expected):
-    from engine.runtime.encoder import watermark_filter
     from imageio_ffmpeg import get_ffmpeg_exe
     h, w = hw
     if raw.stat().st_size != expected * h * w * 3:
@@ -617,7 +616,7 @@ def mux(raw, wav, target, hw, expected):
     subprocess.run([
         get_ffmpeg_exe(), "-nostdin", "-v", "error", "-n", "-f", "rawvideo", "-pix_fmt", "rgb24",
         "-video_size", f"{w}x{h}", "-framerate", str(FPS), "-i", str(raw), "-i", str(wav),
-        "-map", "0:v:0", "-map", "1:a:0", "-vf", watermark_filter(w), "-c:v", "libx264",
+        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264",
         "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-t", f"{expected / FPS:.12f}",
         "-movie_timescale", str(RATE), "-movflags", "+faststart", str(temp),
     ], check=True)

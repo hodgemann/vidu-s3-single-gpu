@@ -4,12 +4,12 @@
 
 Run the 19.2B Avatar Mini backbone and optional 12.9B Avatar Refiner on **one 32 GB RTX 5090**. The runner encodes text and audio on CPU, encodes the reference images on GPU, then releases each GPU stage before starting the next. It builds the upstream WVAE on the selected device with `parallel=False`, so a plain Python process can run inference without `torchrun` or an NCCL process group. [Upstream Vidu-S3](https://github.com/shengshu-ai/Vidu-S3) · [WVAE issue draft](docs/UPSTREAM_WVAE_ISSUE.md)
 
-**Code only · MIT.** Download weights directly from their publishers. The Vidu territorial and commercial terms and Google's Gemma terms apply to the respective models. Generated MP4s retain the upstream watermark. [Code license](LICENSE) · [Model terms below](#license-and-model-terms)
+**Code only · MIT.** Download weights directly from their publishers. The Vidu territorial and commercial terms and Google's Gemma terms apply to the respective models. [Code license](LICENSE) · [Model terms below](#license-and-model-terms)
 
 - **Native NVFP4 on Blackwell SM120.** PyTorch `torch.nn.functional.scaled_mm` consumes packed E2M1 weights and activations. A fused Triton activation kernel packs nibbles with inline PTX `cvt.rn.satfinite.e2m1x2.f32` and writes E4M3 block scales in `SWIZZLE_32_4_4` order. Rowwise FP8 is selectable independently for either model. [PyTorch scaled_mm](https://docs.pytorch.org/docs/2.11/generated/torch.nn.functional.scaled_mm.html)
 - **No additional quantized weight download.** Convert the published grouped INT8 weights once. A pickle-free safetensors cache and JSON sidecar restore the converted model directly on the target device (`9.7 GiB` Mini backbone, `5.2 GiB` Refiner). Measured warm loads on RTX 5090 hit **`2.46 s`** (Mini, OS-cached) and **`0.69–0.75 s`** (Refiner) with `convert_ms = 0`.
 - **Encoder-only T5Gemma.** The downloader reads the official weight index, keeps shards containing encoder tensors and skips five decoder-only shards, saving **20.66 GiB**. It verifies each selected file against its published checksum before exposing it to the runner.
-- **Two paths to 2× output.** Use the official latent Refiner and high-resolution feedback, or benchmark a pixel-space upscaler on the watermarked Mini output. The included benchmark supports `realesr-animevideov3`, `RealESRGAN_x2plus` and bicubic.
+- **Two paths to 2× output.** Use the official latent Refiner and high-resolution feedback, or benchmark a pixel-space upscaler on the Mini output. The included benchmark supports `realesr-animevideov3`, `RealESRGAN_x2plus` and bicubic.
 
 ## Quick start
 
@@ -88,7 +88,7 @@ All runs below use the upstream bundled example (`assets/avatar_example_image.pn
 
 ![Official-example 4-way visual comparison on RTX 5090](assets/comparison_grid.jpg)
 
-> Full 9-second 4-way side-by-side comparison video (with synchronized audio and preserved upstream watermarks): [`assets/official_comparison_4way.mp4`](assets/official_comparison_4way.mp4)
+> Full 9-second 4-way side-by-side comparison video (with synchronized audio): [`assets/official_comparison_4way.mp4`](assets/official_comparison_4way.mp4)
 
 ### Latency & VRAM (12-frame body chunk, real-time line = 500 ms)
 
@@ -122,7 +122,7 @@ Use the Mini + LightVAE output from step 4. Time the FP16 upscaler on the same f
   --report "$VIDU_S3_ROOT/outputs/warm/anime_2x.json"
 ```
 
-For streaming integration, run the upscaler after LightVAE on each decoded chunk and watermark the final encode. Compare the combined backbone, decode, upscale and transfer times with 500 ms. The file benchmark reports model time per chunk and whole-file throughput separately.
+For streaming integration, run the upscaler after LightVAE on each decoded chunk. Compare the combined backbone, decode, upscale and transfer times with 500 ms. The file benchmark reports model time per chunk and whole-file throughput separately.
 
 ### Two RTX 5090s · Mini + official NVFP4 Refiner · streaming target
 
@@ -171,7 +171,7 @@ For CPU verification, install the `test` extra in a separate Python ≥3.11 envi
 
 ## License and model terms
 
-This repository distributes integration code only under the **MIT License**. Model weights, converted caches and example media are obtained or generated locally. The example files belong to the upstream checkout. Output encoding uses upstream `watermark_filter(w)`. [MIT License](LICENSE)
+This repository distributes integration code only under the **MIT License**. Model weights, converted caches and example media are obtained or generated locally. The example files belong to the upstream checkout. [MIT License](LICENSE)
 
 Download Vidu weights directly from GensPI. The **Vidu S3 Community Model License Agreement** requires separate written authorization for use in the EU, UK, US or Republic of Korea. If annual gross revenue from covered products or services across the licensee and its affiliates exceeds **USD 1 million**, the licensee must notify the licensor and obtain separate written authorization before continuing commercial use. The agreement defines the revenue calculation and other conditions. [GensPI/Vidu-S3 weights](https://huggingface.co/GensPI/Vidu-S3) · [Vidu model license](https://huggingface.co/GensPI/Vidu-S3/blob/main/LICENSE)
 
