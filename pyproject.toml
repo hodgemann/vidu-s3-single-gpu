@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vidu-s3-single-gpu-nvfp4"
-version = "0.1.0"
-description = "Single-GPU Avatar Mini inference and native NVFP4/FP8 weight caching for Vidu S3"
+version = "0.2.0"
+description = "Single- and dual-GPU Vidu S3 Mini inference with native NVFP4/FP8 weight caching"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"

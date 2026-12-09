@@ -75,10 +75,11 @@ def upstream(cpu):
                 start, sum(t * h * w for t, h, w in grids), dim)
             rope.temporal_rotary = lambda start, length, dim, device, **opts: phases(start, length, dim)
 
-            def rotate(x, pos):
+            def rotate(x, pos, *, low_precision=False):
                 width = 2 * pos.cos.shape[1]
-                a, b = x[..., :width].float().chunk(2, -1)
-                c, s = pos.cos[:, None], pos.sin[:, None]
+                dtype = x.dtype if low_precision else torch.float32
+                a, b = x[..., :width].to(dtype).chunk(2, -1)
+                c, s = pos.cos[:, None].to(dtype), pos.sin[:, None].to(dtype)
                 return torch.cat((a * c - b * s, b * c + a * s, x[..., width:]), -1).to(x.dtype)
 
             def attention(q, k, v):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the Avatar Mini INT8 exports, conditioners and encoder-only T5Gemma."""
+"""Fetch Avatar Mini, its conditioners and optionally the Editing INT8 exports."""
 
 import argparse
 from contextlib import nullcontext
@@ -21,7 +21,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vidu_s3_nvfp4.models import (
-    BACKBONE, DAC, INDEX, LIGHT, REFINER, SINGLE, TEXT, DEFAULT_WORKSPACE, WAN,
+    BACKBONE, DAC, EDITING_BACKBONE, EDITING_REFINER, INDEX, LIGHT, REFINER, SINGLE, TEXT, DEFAULT_WORKSPACE, WAN,
     WAV2VEC, WAV2VEC_FILES, atomic_json, check_shards, encoder_map, locked_root, tensor_header, weight_map,
 )
 
@@ -56,7 +56,7 @@ class HubAuthorization(BaseHandler):
 
 
 def request(url, offset=0):
-    headers = {"User-Agent": "vidu-s3-single-gpu-nvfp4/0.1", "Accept-Encoding": "identity"}
+    headers = {"User-Agent": "vidu-s3-single-gpu-nvfp4/0.2", "Accept-Encoding": "identity"}
     if offset:
         headers["Range"] = f"bytes={offset}-"
     return build_opener(HubAuthorization()).open(Request(url, headers=headers), timeout=90)
@@ -128,12 +128,17 @@ def inventory(source, repo):
     return files
 
 
-def plan_files(repo, files, *, skip_refiner=False):
+def plan_files(repo, files, *, skip_refiner=False, include_editing=False):
     # Map local relative names to individual pinned objects. Never request a full snapshot.
     selected = {}
     t5_weights = None
     if repo == "GensPI/Vidu-S3":
-        for directory in ((BACKBONE,) if skip_refiner else (BACKBONE, REFINER)):
+        directories = [BACKBONE] if skip_refiner else [BACKBONE, REFINER]
+        if include_editing:
+            directories.append(EDITING_BACKBONE)
+            if not skip_refiner:
+                directories.append(EDITING_REFINER)
+        for directory in directories:
             names = ["config.json", "export_manifest.json"]
             index = files.get(str(directory / INDEX))
             if index is None:
@@ -252,7 +257,8 @@ def arguments(argv=None):
     parser.add_argument("--model-root", type=Path, help="Set the checkpoint directory directly")
     parser.add_argument("--source", choices=("hf", "modelscope"), default="hf",
                         help="Use Hugging Face or the ModelScope mirror for mainland China")
-    parser.add_argument("--skip-refiner", action="store_true", help="Omit the 12.9B Avatar Refiner")
+    parser.add_argument("--skip-refiner", action="store_true", help="Omit refiner exports")
+    parser.add_argument("--include-editing", action="store_true", help="Also fetch Editing Mini and its refiner")
     parser.add_argument("--skip-t5", action="store_true", help="Reuse an existing local T5Gemma encoder")
     parser.add_argument("--dry-run", action="store_true", help="List files and sizes using remote metadata only")
     args = parser.parse_args(argv)
@@ -270,7 +276,8 @@ def main():
     with nullcontext() if args.dry_run else locked_root(root):
         for repo in repos:
             log(f"{repo} via {args.source}")
-            selected, mapping = plan_files(repo, inventory(args.source, repo), skip_refiner=args.skip_refiner)
+            selected, mapping = plan_files(repo, inventory(args.source, repo), skip_refiner=args.skip_refiner,
+                                           include_editing=args.include_editing)
             materialize(root, selected, mapping, args.dry_run)
             size = sum(f.size for f in selected.values())
             total += size

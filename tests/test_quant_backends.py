@@ -491,8 +491,7 @@ class DiskCacheTests(unittest.TestCase):
             self.assertNotEqual(key, other)
 
 
-@unittest.skipUnless((VIDU_ROOT / "engine/transformer").is_dir(), "set VIDU_ROOT to an upstream checkout")
-class UpstreamLoaderTests(unittest.TestCase):
+class UpstreamLoaderFixture:
     def setUp(self):
         from test_cuda_graph import upstream
         from types import ModuleType
@@ -508,12 +507,15 @@ class UpstreamLoaderTests(unittest.TestCase):
         ctx(patch.dict(sys.modules, stubs))
         self.refiner_module = importlib.import_module("engine.transformer.models.dense_refiner")
 
-    def export(self, module, cls):
+    def export(self, module, cls, task="avatar"):
         from safetensors.torch import save_file
 
         config = dict(hidden_size=128, num_attention_heads=2, num_layers=2, ffn_hidden_size=128, video_channels=16,
                       dac_channels=4, speech_channels=8, text_dim=32, caption_length=8, reference_embeddings=4,
                       rope_interpolate_factor=1.25, upscaler_channels=32, upscaler_blocks=1)
+        if task == "editing":
+            for name in ("dac_channels", "speech_channels", "reference_embeddings", "rope_interpolate_factor"):
+                del config[name]
         (self.root / "config.json").write_text(json.dumps(config))
         shard = self.root / "part.safetensors"
 
@@ -536,20 +538,23 @@ class UpstreamLoaderTests(unittest.TestCase):
             raise Exported
 
         with patch.object(module, "load_weights", write), self.assertRaises(Exported):
-            cls(path=self.root, task="avatar", device="cuda:0")
+            cls(path=self.root, task=task, device="cuda:0")
         return shard
 
     @torch.inference_mode()
-    def exercise(self, kind, backend):
+    def exercise(self, kind, backend, task="avatar"):
         if kind == "refiner":
             module, load, cls = self.refiner_module, fast.load_or_convert_refiner, self.refiner_module.ViduS3DenseRefiner
         else:
             module, load = self.backbone_module, fast.load_or_convert_backbone
             cls = module.ViduS3DenseBackbone
-        shard = self.export(module, cls)
-        options = dict(backend=backend, device="cpu", cache_dir=self.root / "cache", save_cache=True)
-        options.update(dict(timesteps=(0., .75, 1.), i0_renoise_t=.25, sink_frame_num=4, kv_cache_max_frames=10,
-                            sink_clean=False) if kind == "backbone" else {"device": "cuda:0"})
+        shard = self.export(module, cls, task)
+        options = dict(backend=backend, task=task, device="cpu", cache_dir=self.root / "cache", save_cache=True)
+        if kind == "refiner":
+            options["device"] = "cuda:0"
+        elif task == "avatar":
+            options.update(timesteps=(0., .75, 1.), i0_renoise_t=.25, sink_frame_num=4, kv_cache_max_frames=10,
+                           sink_clean=False)
         with ExitStack() as ctx:
             if kind == "refiner":
                 # Keep the real constructor's CUDA validation, actual CPU fold
@@ -571,7 +576,7 @@ class UpstreamLoaderTests(unittest.TestCase):
             self.assertTrue(info["cache_saved"])
             self.assertGreater(info["convert_ms"], 0)
             self.assertGreater(info["cache_save_ms"], 0)
-            self.assertIn(f"{kind}_avatar_{backend}_", info["cache_path"])
+            self.assertIn(f"{kind}_{task}_{backend}_", info["cache_path"])
             shard.rename(shard.with_suffix(".offline"))
             block_cls = type(cold.vidu_blocks[0])
             with (patch.object(module, "load_weights", side_effect=AssertionError("INT8 read on hit")) as reads,
@@ -600,7 +605,11 @@ class UpstreamLoaderTests(unittest.TestCase):
             _, changed = load(self.root, **options)
             self.assertFalse(changed["cache_hit"])
             self.assertNotEqual(changed["cache_path"], info["cache_path"])
+        return cold, warm
 
+
+@unittest.skipUnless((VIDU_ROOT / "engine/transformer").is_dir(), "set VIDU_ROOT to an upstream checkout")
+class UpstreamLoaderTests(UpstreamLoaderFixture, unittest.TestCase):
     def test_upstream_backbone_cold_and_shardless_warm(self):
         for backend in ("fp8", "nvfp4"):
             with self.subTest(backend=backend):
