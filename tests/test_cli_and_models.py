@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Barrier
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -118,6 +119,25 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("Authorization", hub.headers)
             cdn = handler.https_request(Request("https://example.org/file"))
             self.assertFalse(cdn.has_header("Authorization"))
+
+    def test_t5_index_is_published_after_parallel_shards(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            directory = root / models.TEXT
+            directory.mkdir(parents=True)
+            index = directory / models.INDEX
+            weights = {"model.encoder.one": "one.safetensors", "model.encoder.two": "two.safetensors"}
+            selected = {models.TEXT / name: Mock(size=16) for name in weights.values()}
+            barrier = Barrier(2, timeout=5)
+
+            def fetch(remote, target):
+                barrier.wait()
+                self.assertFalse(index.exists())
+                save_file({key: torch.ones(4) for key, name in weights.items() if name == target.name}, str(target))
+
+            with patch.object(download, "download", side_effect=fetch):
+                download.materialize(root, selected, weights, dry_run=False)
+            self.assertEqual(json.loads(index.read_text())["weight_map"], weights)
 
     def test_standalone_scripts_show_help_outside_the_checkout(self):
         scripts = Path(runner.__file__).parent

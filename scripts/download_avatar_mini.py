@@ -2,6 +2,7 @@
 """Fetch Avatar Mini exports, conditioners and encoder-only T5Gemma."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
@@ -12,6 +13,7 @@ from pathlib import Path
 import re
 import ssl
 import sys
+from threading import Lock
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
@@ -30,10 +32,12 @@ BLOCK = 4 * 1024**2
 NETWORK_ERRORS = (URLError, TimeoutError, ConnectionError, HTTPException, ssl.SSLError)
 TOKENIZER_FILES = ("config.json", "tokenizer_config.json", "special_tokens_map.json",
                    "tokenizer.json", "tokenizer.model", "added_tokens.json", "chat_template.jinja")
+LOG_LOCK = Lock()
 
 
 def log(message):
-    print(message, flush=True)
+    with LOG_LOCK:
+        print(message, flush=True)
 
 
 class HubAuthorization(BaseHandler):
@@ -172,7 +176,7 @@ def plan_files(repo, files, *, skip_refiner=False, precision="int8", transformer
     return selected, t5_weights
 
 
-def transfer(remote, partial):
+def transfer(remote, partial, name):
     offset = partial.stat().st_size if partial.exists() else 0
     if partial.is_file() and offset == remote.size:
         return
@@ -200,7 +204,7 @@ def transfer(remote, partial):
                         raise ValueError(f"Response exceeds the advertised range for {partial.name}")
                     stream.write(block)
                     if time.monotonic() - last_log >= 5:
-                        log(f"  {stream.tell() / GIB:.2f}/{remote.size / GIB:.2f} GiB "
+                        log(f"  {name}: {stream.tell() / GIB:.2f}/{remote.size / GIB:.2f} GiB "
                             f"({100 * stream.tell() / remote.size:.1f}%)")
                         last_log = time.monotonic()
         offset = partial.stat().st_size
@@ -221,7 +225,7 @@ def download(remote, target):
         if partial.exists() and partial.stat().st_size > remote.size:
             partial.unlink()
         try:
-            transfer(remote, partial)
+            transfer(remote, partial, target.name)
             if not remote.matches(partial):
                 partial.unlink(missing_ok=True)
                 raise ValueError(f"Checksum mismatch for {target.name}")
@@ -239,9 +243,18 @@ def materialize(root, selected, t5_weights, dry_run):
         raise FileExistsError(f"{root / TEXT / SINGLE} would shadow the encoder index. Use a clean model root.")
     for path, remote in selected.items():
         log(f"  {path}  {remote.size / GIB:.3f} GiB")
-        if not dry_run:
+    if dry_run:
+        return
+    if t5_weights is None:
+        for path, remote in selected.items():
             download(remote, root / path)
-    if t5_weights is not None and not dry_run:
+    else:
+        # The encoder shards are independent. Publish the synthesized index
+        # only after every shard and tokenizer file has passed its checksum.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(download, remote, root / path) for path, remote in selected.items()]
+            for future in futures:
+                future.result()
         directory = root / TEXT
         if not t5_weights:
             name = "model-00001-of-00001.safetensors"
@@ -292,5 +305,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except HTTPError as error:
+        detail = None
+        if error.headers and urlsplit(error.url).hostname == "huggingface.co":
+            detail = error.headers.get("x-error-message")
+        sys.exit(f"Download failed: {detail or error}")
     except (OSError, ValueError, KeyError, HTTPException) as error:
         sys.exit(f"Download failed: {error}")

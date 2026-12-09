@@ -24,7 +24,7 @@ Run these four steps from this repository on Linux x86-64 with an RTX 5090, a CU
    CACHE="$VIDU_S3_ROOT/quant_cache"
    ```
 
-2. **Download Avatar Mini and its conditioners.** For the Hugging Face default, accept Google's model terms and authenticate with a read token using `hf auth login` from the workspace environment or `HF_TOKEN`. For the mainland China mirror, select `--source modelscope`. Mirrors carry the same model terms. Add `--dry-run` to list files and sizes. Omit `--skip-refiner` to fetch the Refiner as well. [Google T5Gemma access](https://huggingface.co/google/t5gemma-9b-9b-prefixlm-it)
+2. **Download Avatar Mini and its conditioners.** For the Hugging Face default, accept Google's model terms and authenticate with a read token using `hf auth login` from the workspace environment or `HF_TOKEN`. Enable read access to public gated repositories when using a fine-grained token. For the mainland China mirror, select `--source modelscope`. Mirrors carry the same model terms. Add `--dry-run` to list files and sizes. Omit `--skip-refiner` to fetch the Refiner as well. [Google T5Gemma access](https://huggingface.co/google/t5gemma-9b-9b-prefixlm-it)
 
    ```bash
    "$PY" scripts/download_avatar_mini.py --root "$VIDU_S3_ROOT" --skip-refiner
