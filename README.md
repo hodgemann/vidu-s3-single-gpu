@@ -46,7 +46,7 @@ Run these four steps from this repository on Linux x86-64 with an RTX 5090, a CU
      --out-dir "$VIDU_S3_ROOT/outputs/warm"
    ```
 
-## Offline FP8 on one RTX 4090
+## Offline inference on one RTX 4090
 
 After setup, use the INT8 checkpoints from the quick start as the source for rowwise FP8 conversion. The smaller attention window reduces the number of previous latent frames available to the backbone and can change motion across longer sequences.
 
@@ -56,15 +56,15 @@ After setup, use the INT8 checkpoints from the quick start as the source for row
   --quant-cache-dir "$CACHE" --out-dir "$VIDU_S3_ROOT/outputs/fp8-384"
 ```
 
-Backbone measurements on an RTX 4090 with PyTorch `2.11.0+cu130`, synthetic conditioning, and 4.5 seconds of body chunks. Peak VRAM is PyTorch's allocated memory during the backbone stage. The p50 and p95 exclude prefill and the first body chunk.
+End-to-end measurements from 2026-12-08 on a 24 GiB RTX 4090 with PyTorch `2.11.0+cu130`, using the upstream portrait, audio and prompts. Each run renders 4.5 seconds of body chunks with seed `0` and the default Euler schedule. The runner verified 109 frames at 24 fps and a stereo 48 kHz audio track in each MP4. Peak VRAM is PyTorch's allocated memory during the backbone stage. The p50 and p95 exclude prefill and the first body chunk.
 
-| Resolution preset | KV cache (latent frames) | Peak allocated VRAM | Chunk p50 / p95 |
-| --- | ---: | ---: | ---: |
-| 384 | 19 | 20.58 GiB | 1.69 / 79.15 s |
-| 384 | 10 | 18.41 GiB | 0.95 / 0.98 s |
-| 512 | 10 | 20.91 GiB | 1.72 / 1.73 s |
+| Backbone and resolution preset | KV cache (latent frames) | LightVAE output | Peak allocated VRAM | Chunk p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| FP8 at 384 | 10 | 288×512 | 18.45 GiB | 0.96 / 0.97 s |
+| FP8 at 512 | 10 | 384×688 | 20.96 GiB | 1.72 / 1.73 s |
+| BF16 at 384 with CPU offload | 19 | 288×512 | 7.28 GiB | 15.27 / 15.35 s |
 
-The 512 run with the 19-frame cache was stopped after a single body chunk took 272 seconds.
+Both FP8 runs used a warm quantization cache. CPU conditioning took 274–276 seconds per run. With the default 19-frame attention window and synthetic conditioning, the last three chunks at 384 took 46–82 seconds. The 512 trial was stopped after a single body chunk took 272 seconds.
 
 ## Offline BF16 backbone with CPU offload
 
@@ -80,7 +80,7 @@ Use the published BF16 export to run the backbone at its original weight precisi
 
 With `--bf16-offload`, the runner retains the embeddings, norms and output layers on the GPU. It uses a separate CUDA stream to prefetch one block's linear weights ahead of compute. Each conditioning and denoising pass streams the linear weights over PCIe. Use eager execution with block offload. If the BF16 export is stored elsewhere, pass its checkpoint directory with `--backbone-dir`.
 
-To use the Avatar Refiner with a BF16 backbone, download the default INT8 refiner and omit `--skip-refiner` when running inference. If you have a local BF16 refiner export, use `--refiner-quant-backend bf16 --refiner-dir PATH`.
+To use the Avatar Refiner with a BF16 backbone, download the default INT8 refiner and omit `--skip-refiner` when running inference. The RTX 4090 run produced a 576×1024 MP4 with the INT8 refiner, which reached 12.76 GiB peak allocated VRAM in its own stage. If you have a local BF16 refiner export, use `--refiner-quant-backend bf16 --refiner-dir PATH`.
 
 ## Official-example RTX 5090 benchmark
 
