@@ -12,6 +12,8 @@ Replace the upstream multi-GPU requirement with **one 32 GB RTX 5090**. Run **Vi
 - **Encoder-only T5Gemma.** The downloader reads the official weight index, keeps shards containing encoder tensors and skips five decoder-only shards, saving **20.66 GiB**. Every file is verified against its published checksum before use.
 - **Optional 2-GPU upgrade for real-time Official Refiner.** Need both official Refiner quality and sustained 24 fps? Instead of the upstream 4–8 GPU setup, an optional 2-GPU pipeline (`run_avatar_2gpu_pipeline.py`) overlaps Avatar Mini (GPU 0) and Official Refiner + compiled LightVAE (GPU 1) at **`25.96 fps`** (`p95 = 477.1 ms ≤ 500 ms`).
 
+Prefer a browser interface for Avatar Mini? [Vidu S3 Studio](https://github.com/hodgemann/vidu-s3-studio) uses this runner to queue takes, edit caption timelines, and add timed image references.
+
 ## Quick start (Single RTX 5090)
 
 Run these four steps from this repository on Linux x86-64 with an RTX 5090, a CUDA 13-compatible driver and either `uv` or `conda` on `PATH`. The upstream GPU wheels target CPython 3.14 and PyTorch `2.11.0+cu130`. Allow host RAM for CPU conditioning and conversion, and local disk for the upstream files, converted weights and temporary files during cache replacement. [Upstream requirements](https://github.com/shengshu-ai/Vidu-S3/blob/8bbc0e7fa769264212d85b4ab2eb1d3572b6bf85/requirements.txt) · [GPU compute capabilities](https://developer.nvidia.com/cuda/gpus)
