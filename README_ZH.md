@@ -13,6 +13,8 @@
 - **仅下载 T5Gemma 编码器所需分片。** 下载器根据官方索引选择包含编码器张量的分片，跳过五个仅含解码器的分片，节省 **20.66 GiB**。每个文件均按发布方提供的校验值验证。
 - **两种 2× 输出方式。** 可使用官方潜空间 Refiner 和高分辨率反馈，也可在 Mini 输出上测试像素超分。基准脚本支持 `realesr-animevideov3`、`RealESRGAN_x2plus` 和双三次插值。
 
+想在浏览器中使用 Avatar Mini？[Vidu S3 Studio](https://github.com/hodgemann/vidu-s3-studio) 支持将生成任务加入队列、编辑提示词时间轴，以及在指定时间切换参考图。
+
 ## 四步快速开始
 
 在本仓库根目录执行以下命令。GPU 环境需要 Linux x86-64、支持 CUDA 13 的驱动，以及 `PATH` 中的 `uv` 或 `conda`。上游 GPU wheel 对应 CPython 3.14 与 PyTorch `2.11.0+cu130`。CPU 编码、权重转换需要主机内存，磁盘须能容纳原始权重、转换缓存及替换缓存时的临时文件。[上游环境依赖](https://github.com/shengshu-ai/Vidu-S3/blob/8bbc0e7fa769264212d85b4ab2eb1d3572b6bf85/requirements.txt) · [GPU 计算能力表](https://developer.nvidia.com/cuda/gpus)

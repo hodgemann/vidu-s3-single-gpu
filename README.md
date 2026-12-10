@@ -13,6 +13,8 @@ The runner encodes text and audio on CPU, encodes the reference images on GPU, t
 - **Encoder-only T5Gemma.** The downloader reads the official weight index, keeps shards containing encoder tensors and skips five decoder-only shards, saving **20.66 GiB**. It verifies each selected file against its published checksum before exposing it to the runner.
 - **Two paths to 2× output.** Use the official latent Refiner and high-resolution feedback, or benchmark a pixel-space upscaler on the Mini output. The included benchmark supports `realesr-animevideov3`, `RealESRGAN_x2plus` and bicubic.
 
+Prefer a browser interface for Avatar Mini? [Vidu S3 Studio](https://github.com/hodgemann/vidu-s3-studio) lets you queue takes, edit caption timelines, and add timed image references.
+
 ## Quick start
 
 Set up from this repository on Linux x86-64 with a CUDA 13-compatible driver and either `uv` or `conda` on `PATH`. The upstream GPU wheels target CPython 3.14 and PyTorch `2.11.0+cu130`. Allow host RAM for CPU conditioning and conversion, and local disk for the upstream files, converted weights and temporary files during cache replacement. [Upstream requirements](https://github.com/shengshu-ai/Vidu-S3/blob/8bbc0e7fa769264212d85b4ab2eb1d3572b6bf85/requirements.txt) · [GPU compute capabilities](https://developer.nvidia.com/cuda/gpus)
